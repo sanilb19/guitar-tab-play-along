@@ -43,9 +43,10 @@ const SONGS = {
 };
 
 const state = {
-  source: "youtube", playing: false, time: 42, speed: .75, view: "playing",
+  source: "youtube", playing: false, time: 42, mediaTime: 42, speed: .75, view: "playing",
   loop: false, preferFlats: false, showNames: true, leftHanded: false, pinned: null,
-  youtube: null, pendingYouTubeId: null, timer: null, audio: null, songKey: "perfect", mediaMatchesTab: true
+  youtube: null, pendingYouTubeId: null, timer: null, audio: null, songKey: "perfect", mediaMatchesTab: true,
+  analysis: null, localUrl: null
 };
 
 const activeSong = () => SONGS[state.songKey];
@@ -62,6 +63,208 @@ function getNoteName(midi) {
 function currentEvent() {
   const local = state.time % 32;
   return [...activeSong().events].reverse().find(event => local >= event.t) || activeSong().events[0];
+}
+
+function currentMediaDuration() {
+  if (state.source === "local" && state.analysis) return state.analysis.duration;
+  return activeSong().duration;
+}
+
+function breakAt(mediaTime) {
+  return state.analysis?.breaks.find(gap => mediaTime >= gap.start && mediaTime < gap.end) || null;
+}
+
+function mediaToScoreTime(mediaTime) {
+  if (state.source !== "local" || !state.analysis) return mediaTime;
+  const { start, end, breaks, activeDuration } = state.analysis;
+  if (mediaTime <= start) return 0;
+  let activeTime = Math.min(mediaTime, end) - start;
+  for (const gap of breaks) {
+    if (mediaTime >= gap.end) activeTime -= gap.end - gap.start;
+    else if (mediaTime > gap.start) activeTime -= mediaTime - gap.start;
+  }
+  return Math.max(0, Math.min(activeSong().duration, activeTime * activeSong().duration / activeDuration));
+}
+
+function scoreToMediaTime(scoreTime) {
+  if (state.source !== "local" || !state.analysis) return scoreTime;
+  let low = 0;
+  let high = state.analysis.duration;
+  for (let i = 0; i < 28; i++) {
+    const mid = (low + high) / 2;
+    if (mediaToScoreTime(mid) < scoreTime) low = mid;
+    else high = mid;
+  }
+  return (low + high) / 2;
+}
+
+function percentile(values, amount) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * amount)))] || 0;
+}
+
+function estimateTempo(envelope, hopSeconds) {
+  const onset = new Float32Array(envelope.length);
+  for (let i = 1; i < envelope.length; i++) onset[i] = Math.max(0, envelope[i] - envelope[i - 1]);
+  const onsetFloor = percentile(onset, .7);
+  for (let i = 0; i < onset.length; i++) onset[i] = Math.max(0, onset[i] - onsetFloor);
+  let bestBpm = activeSong().bpm;
+  let bestScore = 0;
+  for (let bpm = 60; bpm <= 180; bpm++) {
+    const lag = Math.round(60 / bpm / hopSeconds);
+    let score = 0;
+    for (let i = lag; i < onset.length; i++) score += onset[i] * onset[i - lag];
+    if (score > bestScore) { bestScore = score; bestBpm = bpm; }
+  }
+  return bestScore > 1e-7 ? bestBpm : activeSong().bpm;
+}
+
+function analyzeAudioBuffer(buffer) {
+  const hopSeconds = .05;
+  const hop = Math.max(1, Math.floor(buffer.sampleRate * hopSeconds));
+  const frameCount = Math.ceil(buffer.length / hop);
+  const envelope = new Float32Array(frameCount);
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) => buffer.getChannelData(index));
+  for (let frame = 0; frame < frameCount; frame++) {
+    const from = frame * hop;
+    const to = Math.min(buffer.length, from + hop);
+    let sum = 0;
+    let count = 0;
+    for (let sample = from; sample < to; sample += 4) {
+      let mixed = 0;
+      for (const channel of channels) mixed += channel[sample] || 0;
+      mixed /= channels.length;
+      sum += mixed * mixed;
+      count++;
+    }
+    envelope[frame] = Math.sqrt(sum / Math.max(1, count));
+  }
+  const smoothed = new Float32Array(frameCount);
+  for (let i = 0; i < frameCount; i++) {
+    let sum = 0;
+    let count = 0;
+    for (let j = Math.max(0, i - 2); j <= Math.min(frameCount - 1, i + 2); j++) { sum += envelope[j]; count++; }
+    smoothed[i] = sum / count;
+  }
+  const floor = percentile(smoothed, .18);
+  const peak = percentile(smoothed, .95);
+  const threshold = floor + Math.max(.0008, (peak - floor) * .14);
+  const active = [...smoothed].map(value => value > threshold);
+  const densityWindow = Math.max(4, Math.round(1 / hopSeconds));
+  const minimumActivity = Math.max(2, Math.round(densityWindow * .14));
+  const prefix = new Uint32Array(active.length + 1);
+  for (let i = 0; i < active.length; i++) prefix[i + 1] = prefix[i] + (active[i] ? 1 : 0);
+  let first = 0;
+  for (let i = 0; i <= active.length - densityWindow; i++) {
+    if (prefix[i + densityWindow] - prefix[i] >= minimumActivity) {
+      first = active.findIndex((value, index) => index >= i && index < i + densityWindow && value);
+      break;
+    }
+  }
+  let last = active.length - 1;
+  for (let i = active.length - densityWindow; i >= 0; i--) {
+    if (prefix[i + densityWindow] - prefix[i] >= minimumActivity) {
+      for (let j = i + densityWindow - 1; j >= i; j--) { if (active[j]) { last = j; break; } }
+      break;
+    }
+  }
+  const start = first * hopSeconds;
+  const end = Math.min(buffer.duration, (last + 1) * hopSeconds);
+  const breaks = [];
+  const minBreakFrames = Math.round(1.2 / hopSeconds);
+  let gapStart = null;
+  for (let i = first; i <= last + 1; i++) {
+    const quiet = i <= last && smoothed[i] < threshold * .72;
+    if (quiet && gapStart === null) gapStart = i;
+    if (!quiet && gapStart !== null) {
+      if (i - gapStart >= minBreakFrames) breaks.push({ start: gapStart * hopSeconds, end: i * hopSeconds });
+      gapStart = null;
+    }
+  }
+  const breakDuration = breaks.reduce((sum, gap) => sum + gap.end - gap.start, 0);
+  const activeDuration = Math.max(1, end - start - breakDuration);
+  const dynamicRange = peak > 0 ? Math.min(1, (peak - floor) / peak) : 0;
+  const confidence = Math.round(Math.max(35, Math.min(96, 50 + dynamicRange * 36 - breaks.length * 2)));
+  return { duration: buffer.duration, hopSeconds, envelope: smoothed, start, end, breaks, activeDuration, tempo: estimateTempo(smoothed, hopSeconds), confidence, threshold };
+}
+
+function drawWaveform() {
+  if (!state.analysis) return;
+  const canvas = $("#waveformCanvas");
+  const ratio = window.devicePixelRatio || 1;
+  const width = Math.max(1, canvas.clientWidth);
+  const height = Math.max(1, canvas.clientHeight);
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const context = canvas.getContext("2d");
+  context.scale(ratio, ratio);
+  context.clearRect(0, 0, width, height);
+  const { envelope, duration, breaks, start } = state.analysis;
+  context.fillStyle = "rgba(232,169,77,.07)";
+  context.fillRect(0, 0, start / duration * width, height);
+  context.fillStyle = "rgba(119,62,54,.27)";
+  breaks.forEach(gap => context.fillRect(gap.start / duration * width, 0, (gap.end - gap.start) / duration * width, height));
+  const max = percentile(envelope, .98) || 1;
+  context.strokeStyle = "#5ba8b2";
+  context.lineWidth = 1;
+  context.beginPath();
+  for (let x = 0; x < width; x++) {
+    const index = Math.min(envelope.length - 1, Math.floor(x / width * envelope.length));
+    const amplitude = Math.min(1, envelope[index] / max) * height * .31;
+    context.moveTo(x + .5, height / 2 - amplitude);
+    context.lineTo(x + .5, height / 2 + amplitude);
+  }
+  context.stroke();
+}
+
+async function loadLocalAudio(file) {
+  if (!file) return;
+  setPlaying(false);
+  setSource("local");
+  $("#analysisPanel").hidden = false;
+  $(".analysis-head").classList.remove("ready");
+  $("#analysisStatus").textContent = "Analyzing audio";
+  $("#analysisConfidence").textContent = "Working…";
+  $("#detectedStart").textContent = "—";
+  $("#detectedBreaks").textContent = "—";
+  $("#detectedTempo").textContent = "—";
+  try {
+    state.audio ||= new (window.AudioContext || window.webkitAudioContext)();
+    const bytes = await file.arrayBuffer();
+    const buffer = await state.audio.decodeAudioData(bytes.slice(0));
+    state.analysis = analyzeAudioBuffer(buffer);
+    if (state.localUrl) URL.revokeObjectURL(state.localUrl);
+    state.localUrl = URL.createObjectURL(file);
+    $("#localAudio").src = state.localUrl;
+    $("#localAudio").playbackRate = state.speed;
+    state.mediaTime = 0;
+    state.time = 0;
+    $("#scrubber").max = state.analysis.duration;
+    $("#duration").textContent = formatTime(state.analysis.duration);
+    $("#trackTitle").textContent = file.name.replace(/\.[^.]+$/, "");
+    $("#trackArtist").textContent = `Local audio · aligned to ${activeSong().title}`;
+    $("#localFileName").textContent = file.name;
+    $("#playerArt").style.opacity = "0";
+    $("#playerArt").style.pointerEvents = "none";
+    $("#youtubePlayer").style.display = "none";
+    $("#spotifyPlayer").style.display = "none";
+    $("#localPlayer").style.display = "block";
+    $("#tabSourceLabel").textContent = "CONTENT-ALIGNED EXPERIMENT";
+    $(".analysis-head").classList.add("ready");
+    $("#analysisStatus").textContent = "Content map ready";
+    $("#analysisConfidence").textContent = `${state.analysis.confidence}% confidence`;
+    $("#detectedStart").textContent = formatTime(state.analysis.start);
+    $("#detectedBreaks").textContent = state.analysis.breaks.length;
+    $("#detectedTempo").textContent = `${state.analysis.tempo} BPM`;
+    drawWaveform();
+    updateSyncBadge();
+    updateTimeline();
+    showToast(`Mapped ${formatTime(state.analysis.start)} intro and ${state.analysis.breaks.length} break${state.analysis.breaks.length === 1 ? "" : "s"}`);
+  } catch (error) {
+    $("#analysisStatus").textContent = "Could not analyze this file";
+    $("#analysisConfidence").textContent = "Try WAV, MP3 or M4A";
+    showToast("Audio analysis failed for this format");
+  }
 }
 
 function buildTab() {
@@ -208,8 +411,14 @@ function updateTimeline() {
     const t = +label.dataset.time;
     label.classList.toggle("active", local >= t && local < t + 4);
   });
-  $("#currentTime").textContent = formatTime(state.time);
-  $("#scrubber").value = state.time;
+  $("#currentTime").textContent = formatTime(state.mediaTime);
+  $("#scrubber").value = state.mediaTime;
+  if (state.source === "local" && state.analysis) {
+    $("#waveformCursor").style.left = `${Math.min(100, state.mediaTime / state.analysis.duration * 100)}%`;
+    const gap = breakAt(state.mediaTime);
+    $("#syncBadge").classList.toggle("holding", Boolean(gap));
+    $("#syncLabel").textContent = gap ? "Holding through break" : state.mediaTime < state.analysis.start ? "Waiting for music" : "Content aligned";
+  }
   const section = state.time < 32 ? "Verse 1" : state.time < 64 ? "Pre-chorus" : state.time < 128 ? "Chorus" : "Verse 2";
   $("#sectionName").textContent = section;
   updateFretboard();
@@ -221,22 +430,39 @@ function setPlaying(playing) {
   $("#bigPlay").style.opacity = playing ? "0" : "1";
   $("#bigPlay").style.pointerEvents = playing ? "none" : "auto";
   if (state.youtube?.playVideo && state.source === "youtube") playing ? state.youtube.playVideo() : state.youtube.pauseVideo();
+  if (state.source === "local" && state.analysis) {
+    const audio = $("#localAudio");
+    if (playing) audio.play().catch(() => showToast("Press play again to allow audio"));
+    else audio.pause();
+  }
   clearInterval(state.timer);
   if (playing) {
     state.timer = setInterval(() => {
-      if (state.youtube?.getCurrentTime && state.source === "youtube" && state.youtube.getPlayerState() === 1) {
-        state.time = state.youtube.getCurrentTime();
-      } else { state.time += .1 * state.speed; }
-      if (state.loop && state.time % 32 > 31.8) seekTo(Math.floor(state.time / 32) * 32);
-      if (state.time >= activeSong().duration) setPlaying(false);
+      if (state.source === "local" && state.analysis) {
+        state.mediaTime = $("#localAudio").currentTime;
+        state.time = mediaToScoreTime(state.mediaTime);
+      } else if (state.youtube?.getCurrentTime && state.source === "youtube" && state.youtube.getPlayerState() === 1) {
+        state.mediaTime = state.youtube.getCurrentTime();
+        state.time = state.mediaTime;
+      } else {
+        state.mediaTime += .1 * state.speed;
+        state.time = state.mediaTime;
+      }
+      if (state.loop && state.time % 32 > 31.8) {
+        const loopStart = Math.floor(state.time / 32) * 32;
+        seekTo(state.source === "local" ? scoreToMediaTime(loopStart) : loopStart);
+      }
+      if (state.mediaTime >= currentMediaDuration()) setPlaying(false);
       updateTimeline();
     }, 100);
   }
 }
 
-function seekTo(time) {
-  state.time = Math.max(0, Math.min(activeSong().duration, time));
-  if (state.youtube?.seekTo && state.source === "youtube") state.youtube.seekTo(state.time, true);
+function seekTo(mediaTime) {
+  state.mediaTime = Math.max(0, Math.min(currentMediaDuration(), mediaTime));
+  state.time = mediaToScoreTime(state.mediaTime);
+  if (state.youtube?.seekTo && state.source === "youtube") state.youtube.seekTo(state.mediaTime, true);
+  if (state.source === "local" && state.analysis) $("#localAudio").currentTime = state.mediaTime;
   updateTimeline();
 }
 
@@ -260,9 +486,9 @@ function matchingSongKey(id) {
 function updateSyncBadge() {
   const badge = $("#syncBadge");
   const label = $("#syncLabel");
-  const manual = state.source === "spotify" || !state.mediaMatchesTab;
+  const manual = state.source === "spotify" || (!state.mediaMatchesTab && state.source !== "local");
   badge.classList.toggle("manual", manual);
-  label.textContent = !state.mediaMatchesTab ? "Tab not matched" : state.source === "spotify" ? "Manual tab clock" : "Tab synced";
+  label.textContent = state.source === "local" ? (state.analysis ? "Content aligned" : "Choose an audio file") : !state.mediaMatchesTab ? "Tab not matched" : state.source === "spotify" ? "Manual tab clock" : "Tab synced";
 }
 
 function selectSong(key, loadMatchingMedia = false) {
@@ -270,20 +496,28 @@ function selectSong(key, loadMatchingMedia = false) {
   setPlaying(false);
   state.songKey = key;
   state.time = 0;
+  state.mediaTime = 0;
   state.mediaMatchesTab = true;
   const song = activeSong();
   $("#songSelect").value = key;
   $("#trackTitle").textContent = song.title;
   $("#trackArtist").textContent = song.artist;
   $("#bpmLabel").textContent = song.bpm;
-  $("#duration").textContent = formatTime(song.duration);
-  $("#scrubber").max = song.duration;
+  if (state.source !== "local" || !state.analysis) {
+    $("#duration").textContent = formatTime(song.duration);
+    $("#scrubber").max = song.duration;
+  }
   $("#tabSourceLabel").textContent = "PRACTICE ARRANGEMENT";
   buildTab();
   buildFretboard();
   updateTimeline();
   updateSyncBadge();
   if (loadMatchingMedia) {
+    if (state.source === "local") {
+      $("#trackArtist").textContent = state.analysis ? `Local audio · aligned to ${song.title}` : song.artist;
+      if (state.analysis) { drawWaveform(); updateTimeline(); }
+      return;
+    }
     $("#mediaUrl").value = state.source === "spotify"
       ? `https://open.spotify.com/track/${song.spotifyId}`
       : `https://www.youtube.com/watch?v=${song.youtubeId}`;
@@ -327,17 +561,20 @@ function loadMedia() {
     $("#playerArt").style.pointerEvents = "none";
     $("#youtubePlayer").style.display = "block";
     $("#spotifyPlayer").style.display = "none";
+    $("#localPlayer").style.display = "none";
     createOrCueYouTube(parsed.id);
     if (!state.mediaMatchesTab) showToast(`Video loaded · still using the ${activeSong().title} practice tab`);
   } else {
     $("#playerArt").style.opacity = "0"; $("#playerArt").style.pointerEvents = "none";
     $("#youtubePlayer").style.display = "none"; $("#spotifyPlayer").style.display = "block";
+    $("#localPlayer").style.display = "none";
     $("#spotifyPlayer").src = `https://open.spotify.com/embed/${parsed.kind || "track"}/${parsed.id}?utm_source=generator&theme=0`;
     showToast("Spotify loaded · press play there, then start the tab clock");
   }
 }
 
 function setSource(source) {
+  if (source !== state.source) setPlaying(false);
   state.source = source;
   $$(".source-option").forEach(button => {
     const active = button.dataset.source === source;
@@ -345,6 +582,10 @@ function setSource(source) {
   });
   if (source === "spotify" && !$("#mediaUrl").value.includes("spotify")) $("#mediaUrl").value = `https://open.spotify.com/track/${activeSong().spotifyId}`;
   if (source === "youtube" && !$("#mediaUrl").value.includes("youtu")) $("#mediaUrl").value = `https://www.youtube.com/watch?v=${activeSong().youtubeId}`;
+  if (source !== "local") {
+    $("#localPlayer").style.display = "none";
+    $("#analysisPanel").hidden = true;
+  }
   updateSyncBadge();
 }
 
@@ -374,18 +615,23 @@ function toggleSettings(open) {
 }
 
 function bindEvents() {
-  $$(".source-option").forEach(button => button.addEventListener("click", () => setSource(button.dataset.source)));
+  $$(".source-option").forEach(button => button.addEventListener("click", () => {
+    if (button.dataset.source === "local") $("#audioFileInput").click();
+    else setSource(button.dataset.source);
+  }));
+  $("#audioFileInput").addEventListener("change", event => loadLocalAudio(event.target.files?.[0]));
   $("#songSelect").addEventListener("change", event => selectSong(event.target.value, true));
   $("#loadButton").addEventListener("click", loadMedia);
   $("#mediaUrl").addEventListener("keydown", event => { if (event.key === "Enter") loadMedia(); });
   $("#playButton").addEventListener("click", () => setPlaying(!state.playing));
   $("#bigPlay").addEventListener("click", () => { loadMedia(); setPlaying(true); });
-  $("#rewindButton").addEventListener("click", () => seekTo(state.time - 10));
-  $("#forwardButton").addEventListener("click", () => seekTo(state.time + 10));
+  $("#rewindButton").addEventListener("click", () => seekTo(state.mediaTime - 10));
+  $("#forwardButton").addEventListener("click", () => seekTo(state.mediaTime + 10));
   $("#scrubber").addEventListener("input", event => seekTo(+event.target.value));
   $$(".speed").forEach(button => button.addEventListener("click", () => {
     state.speed = +button.dataset.speed; $$(".speed").forEach(b => b.classList.toggle("active", b === button));
     if (state.youtube?.setPlaybackRate) state.youtube.setPlaybackRate(state.speed);
+    $("#localAudio").playbackRate = state.speed;
   }));
   $$(".view-mode").forEach(button => button.addEventListener("click", () => {
     state.view = button.dataset.view; $$(".view-mode").forEach(b => b.classList.toggle("active", b === button)); updateFretboard();
@@ -399,7 +645,8 @@ function bindEvents() {
   $("#showNames").addEventListener("change", event => { state.showNames = event.target.checked; updateFretboard(); });
   $("#preferFlats").addEventListener("change", event => { state.preferFlats = event.target.checked; updateFretboard(); });
   $("#leftHanded").addEventListener("change", event => { state.leftHanded = event.target.checked; buildFretboard(); });
-  window.addEventListener("resize", () => { clearTimeout(window.resizeTimer); window.resizeTimer = setTimeout(buildFretboard, 100); });
+  $("#localAudio").addEventListener("ended", () => setPlaying(false));
+  window.addEventListener("resize", () => { clearTimeout(window.resizeTimer); window.resizeTimer = setTimeout(() => { buildFretboard(); drawWaveform(); }, 100); });
   document.addEventListener("keydown", event => {
     if (event.code === "Space" && !["INPUT", "BUTTON"].includes(document.activeElement.tagName)) { event.preventDefault(); setPlaying(!state.playing); }
     if (event.key === "Escape") { toggleSettings(false); $("#tabStage").classList.remove("expanded"); }
