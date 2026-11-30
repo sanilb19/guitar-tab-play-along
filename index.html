@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#11110f" />
+    <title>Fretstream — play along, note for note</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="Fretstream home">
+          <span class="brand-mark"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+          <span>Fretstream</span>
+        </a>
+        <div class="source-picker" role="group" aria-label="Media source">
+          <button class="source-option active" data-source="youtube" aria-pressed="true">
+            <span class="source-icon youtube-icon">▶</span> YouTube
+          </button>
+          <button class="source-option" data-source="spotify" aria-pressed="false">
+            <span class="source-icon spotify-icon">●</span> Spotify
+          </button>
+        </div>
+        <button class="icon-button" id="settingsButton" aria-label="Open settings" title="Settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-2.12 2.12-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V20.3h-3v-.08a1.7 1.7 0 0 0-1.03-1.56A1.7 1.7 0 0 0 8.8 19l-.06.06-2.12-2.12.06-.06A1.7 1.7 0 0 0 7 15a1.7 1.7 0 0 0-1.56-1.03H5.3v-3h.14A1.7 1.7 0 0 0 7 9.94a1.7 1.7 0 0 0-.34-1.88L6.6 8l2.12-2.12.06.06a1.7 1.7 0 0 0 1.88.34A1.7 1.7 0 0 0 11.7 4.7v-.08h3v.08a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.88-.34l.06-.06L19.8 8l-.06.06a1.7 1.7 0 0 0-.34 1.88 1.7 1.7 0 0 0 1.56 1.03h.14v3h-.14A1.7 1.7 0 0 0 19.4 15Z"/></svg>
+        </button>
+      </header>
+
+      <main class="workspace">
+        <section class="media-column" aria-label="Playback">
+          <div class="url-entry">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            <input id="mediaUrl" aria-label="YouTube or Spotify URL" value="https://www.youtube.com/watch?v=2Vv-BfVoq4g" spellcheck="false" />
+            <button id="loadButton">Load media</button>
+          </div>
+          <div class="source-note">
+            <span>Media link</span>
+            <p>Loads the player only. Matching tabs are selected when available.</p>
+          </div>
+          <label class="tab-source-control" for="songSelect">
+            <span>Tab arrangement</span>
+            <select id="songSelect">
+              <option value="perfect">Perfect · Ed Sheeran</option>
+              <option value="knockin">Knockin’ on Heaven’s Door · Bob Dylan</option>
+              <option value="standbyme">Stand by Me · Ben E. King</option>
+            </select>
+          </label>
+
+          <div class="player-frame" id="playerFrame">
+            <div class="player-art" id="playerArt">
+              <div class="record-glow"></div>
+              <div class="album-placeholder">
+                <span class="mini-label">PLAY ALONG</span>
+                <strong>Perfect</strong>
+                <em>Ed Sheeran</em>
+                <div class="album-lines"></div>
+              </div>
+              <button class="big-play" id="bigPlay" aria-label="Play">
+                <svg viewBox="0 0 32 32" aria-hidden="true"><path d="m12 8 13 8-13 8V8Z"/></svg>
+              </button>
+            </div>
+            <div id="youtubePlayer" class="embed-player"></div>
+            <iframe id="spotifyPlayer" class="embed-player" title="Spotify player" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe>
+            <div class="live-badge" id="syncBadge"><span></span> <b id="syncLabel">Tab synced</b></div>
+          </div>
+
+          <div class="track-meta">
+            <div>
+              <h1 id="trackTitle">Perfect</h1>
+              <p id="trackArtist">Ed Sheeran · ÷ (Deluxe)</p>
+            </div>
+            <button class="icon-button compact" aria-label="Add to favorites" id="favoriteButton">
+              <svg viewBox="0 0 24 24"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z"/></svg>
+            </button>
+          </div>
+
+          <div class="transport">
+            <div class="transport-buttons">
+              <button class="icon-button compact" id="rewindButton" aria-label="Back 10 seconds">
+                <svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><text x="8" y="15">10</text></svg>
+              </button>
+              <button class="transport-play" id="playButton" aria-label="Play">
+                <svg class="play-svg" viewBox="0 0 24 24"><path d="m9 6 9 6-9 6V6Z"/></svg>
+                <svg class="pause-svg" viewBox="0 0 24 24"><path d="M8 6h3v12H8zM14 6h3v12h-3z"/></svg>
+              </button>
+              <button class="icon-button compact" id="forwardButton" aria-label="Forward 10 seconds">
+                <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/><text x="7" y="15">10</text></svg>
+              </button>
+            </div>
+            <div class="time-row"><span id="currentTime">0:42</span><span id="duration">4:23</span></div>
+            <input class="scrubber" id="scrubber" type="range" min="0" max="263" value="42" aria-label="Playback position" />
+            <div class="speed-control">
+              <span>Speed</span>
+              <button class="speed active" data-speed="0.75">¾</button>
+              <button class="speed" data-speed="1">1×</button>
+              <button class="speed" data-speed="1.25">1¼</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="practice-column">
+          <div class="section-heading">
+            <div>
+              <span class="eyebrow">LIVE TAB · <b id="tabSourceLabel">PRACTICE ARRANGEMENT</b></span>
+              <h2><span id="sectionName">Verse 1</span> <small>· <span id="bpmLabel">82</span> BPM</small></h2>
+            </div>
+            <div class="tab-actions">
+              <button class="text-button" id="loopButton">
+                <svg viewBox="0 0 24 24"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4"/><path d="M21 13v2a3 3 0 0 1-3 3H3"/></svg>
+                Loop
+              </button>
+              <button class="icon-button compact" id="expandTab" aria-label="Expand tablature">
+                <svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="tab-stage" id="tabStage">
+            <div class="playhead"><span></span></div>
+            <div class="chord-row" id="chordRow"></div>
+            <div class="tab-scroll" id="tabScroll"></div>
+            <div class="beat-count" id="beatCount"></div>
+          </div>
+
+          <div class="fretboard-heading">
+            <div>
+              <span class="eyebrow">FRETBOARD</span>
+              <h2>Notes in motion <small id="currentChordName">G</small></h2>
+            </div>
+            <div class="view-switch" role="group" aria-label="Fretboard display mode">
+              <button class="view-mode active" data-view="playing">Playing</button>
+              <button class="view-mode" data-view="chord">Full chord</button>
+              <button class="view-mode" data-view="all">All notes</button>
+            </div>
+          </div>
+
+          <div class="fretboard-wrap">
+            <div class="nut-label">OPEN</div>
+            <div class="fretboard" id="fretboard" aria-label="Interactive guitar fretboard"></div>
+            <div class="fret-numbers" id="fretNumbers"></div>
+          </div>
+          <div class="note-legend" id="noteLegend">
+            <span><i class="legend-dot active-note"></i> Playing now</span>
+            <span><i class="legend-dot chord-note"></i> <b id="legendChordLabel">In current chord</b></span>
+            <span class="legend-hint">Click any fret to hear and pin a note</span>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <aside class="settings-drawer" id="settingsDrawer" aria-hidden="true">
+      <div class="drawer-head"><h2>Practice settings</h2><button class="icon-button" id="closeSettings" aria-label="Close settings">×</button></div>
+      <label class="setting-row"><span>Left-handed fretboard<small>Mirror string order</small></span><input type="checkbox" id="leftHanded" /></label>
+      <label class="setting-row"><span>Show note names<small>Label every highlighted position</small></span><input type="checkbox" id="showNames" checked /></label>
+      <label class="setting-row"><span>Prefer flats<small>Use B♭ instead of A♯</small></span><input type="checkbox" id="preferFlats" /></label>
+      <div class="tuning-setting"><span>Tuning</span><strong>Standard · E A D G B E</strong></div>
+    </aside>
+    <div class="drawer-backdrop" id="drawerBackdrop"></div>
+    <div class="toast" id="toast" role="status"></div>
+
+    <script src="https://www.youtube.com/iframe_api"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
