@@ -46,7 +46,8 @@ const state = {
   source: "youtube", playing: false, time: 42, mediaTime: 42, speed: .75, view: "playing",
   loop: false, preferFlats: false, showNames: true, leftHanded: false, pinned: null,
   youtube: null, pendingYouTubeId: null, timer: null, audio: null, songKey: "perfect", mediaMatchesTab: true,
-  analysis: null, localUrl: null
+  analysis: null, localUrl: null, spotifyConnected: false, spotifyReady: false,
+  spotifyTrackId: null, spotifyDuration: 0, tabOffset: 0
 };
 
 const activeSong = () => SONGS[state.songKey];
@@ -67,6 +68,7 @@ function currentEvent() {
 
 function currentMediaDuration() {
   if (state.source === "local" && state.analysis) return state.analysis.duration;
+  if (state.source === "spotify" && state.spotifyDuration) return state.spotifyDuration;
   return activeSong().duration;
 }
 
@@ -75,6 +77,7 @@ function breakAt(mediaTime) {
 }
 
 function mediaToScoreTime(mediaTime) {
+  if (state.source === "spotify") return Math.max(0, mediaTime - state.tabOffset);
   if (state.source !== "local" || !state.analysis) return mediaTime;
   const { start, end, breaks, activeDuration } = state.analysis;
   if (mediaTime <= start) return 0;
@@ -87,6 +90,7 @@ function mediaToScoreTime(mediaTime) {
 }
 
 function scoreToMediaTime(scoreTime) {
+  if (state.source === "spotify") return Math.max(0, scoreTime + state.tabOffset);
   if (state.source !== "local" || !state.analysis) return scoreTime;
   let low = 0;
   let high = state.analysis.duration;
@@ -424,12 +428,23 @@ function updateTimeline() {
   updateFretboard();
 }
 
-function setPlaying(playing) {
+function setPlaying(playing, providerEvent = false) {
   state.playing = playing;
   $("#playButton").classList.toggle("is-playing", playing);
   $("#bigPlay").style.opacity = playing ? "0" : "1";
   $("#bigPlay").style.pointerEvents = playing ? "none" : "auto";
   if (state.youtube?.playVideo && state.source === "youtube") playing ? state.youtube.playVideo() : state.youtube.pauseVideo();
+  if (state.source === "spotify" && !providerEvent) {
+    const controller = window.spotifyController;
+    const currentTrack = controller?.snapshot().latest?.track?.id;
+    const action = playing && state.spotifyTrackId && currentTrack !== state.spotifyTrackId
+      ? controller?.playTrack(state.spotifyTrackId, state.mediaTime * 1000)
+      : controller?.setPlaying(playing);
+    action?.catch(error => {
+      showToast(error.message);
+      if (playing) setPlaying(false, true);
+    });
+  }
   if (state.source === "local" && state.analysis) {
     const audio = $("#localAudio");
     if (playing) audio.play().catch(() => showToast("Press play again to allow audio"));
@@ -438,7 +453,10 @@ function setPlaying(playing) {
   clearInterval(state.timer);
   if (playing) {
     state.timer = setInterval(() => {
-      if (state.source === "local" && state.analysis) {
+      if (state.source === "spotify" && window.spotifyController) {
+        state.mediaTime = window.spotifyController.positionSeconds();
+        state.time = mediaToScoreTime(state.mediaTime);
+      } else if (state.source === "local" && state.analysis) {
         state.mediaTime = $("#localAudio").currentTime;
         state.time = mediaToScoreTime(state.mediaTime);
       } else if (state.youtube?.getCurrentTime && state.source === "youtube" && state.youtube.getPlayerState() === 1) {
@@ -450,7 +468,7 @@ function setPlaying(playing) {
       }
       if (state.loop && state.time % 32 > 31.8) {
         const loopStart = Math.floor(state.time / 32) * 32;
-        seekTo(state.source === "local" ? scoreToMediaTime(loopStart) : loopStart);
+        seekTo(["local", "spotify"].includes(state.source) ? scoreToMediaTime(loopStart) : loopStart);
       }
       if (state.mediaTime >= currentMediaDuration()) setPlaying(false);
       updateTimeline();
@@ -462,6 +480,7 @@ function seekTo(mediaTime) {
   state.mediaTime = Math.max(0, Math.min(currentMediaDuration(), mediaTime));
   state.time = mediaToScoreTime(state.mediaTime);
   if (state.youtube?.seekTo && state.source === "youtube") state.youtube.seekTo(state.mediaTime, true);
+  if (state.source === "spotify" && state.spotifyReady) window.spotifyController.seek(state.mediaTime * 1000).catch(error => showToast(error.message));
   if (state.source === "local" && state.analysis) $("#localAudio").currentTime = state.mediaTime;
   updateTimeline();
 }
@@ -486,9 +505,59 @@ function matchingSongKey(id) {
 function updateSyncBadge() {
   const badge = $("#syncBadge");
   const label = $("#syncLabel");
-  const manual = state.source === "spotify" || (!state.mediaMatchesTab && state.source !== "local");
+  const manual = (state.source === "spotify" && !state.spotifyReady) || (!state.mediaMatchesTab && state.source !== "local");
   badge.classList.toggle("manual", manual);
-  label.textContent = state.source === "local" ? (state.analysis ? "Content aligned" : "Choose an audio file") : !state.mediaMatchesTab ? "Tab not matched" : state.source === "spotify" ? "Manual tab clock" : "Tab synced";
+  label.textContent = state.source === "local"
+    ? (state.analysis ? "Content aligned" : "Choose an audio file")
+    : state.source === "spotify"
+      ? (state.spotifyReady ? (state.mediaMatchesTab ? "Spotify clock" : "Spotify clock · tab unmatched") : "Connect Spotify")
+      : (!state.mediaMatchesTab ? "Tab not matched" : "Tab synced");
+}
+
+function offsetStorageKey() {
+  return state.spotifyTrackId ? `fretstream.tabOffset.${state.spotifyTrackId}` : null;
+}
+
+function formatOffset(seconds) {
+  return `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(1).padStart(4, "0")}`;
+}
+
+function loadTabOffset() {
+  const key = offsetStorageKey();
+  state.tabOffset = key ? Math.max(0, +(localStorage.getItem(key) || 0)) : 0;
+  $("#tabOffsetLabel").textContent = formatOffset(state.tabOffset);
+}
+
+function setTabStart(seconds) {
+  state.tabOffset = Math.max(0, seconds);
+  const key = offsetStorageKey();
+  if (key) localStorage.setItem(key, String(state.tabOffset));
+  $("#tabOffsetLabel").textContent = formatOffset(state.tabOffset);
+  state.time = mediaToScoreTime(state.mediaTime);
+  updateTimeline();
+}
+
+function showSpotifyPlayer(useSdk) {
+  $("#playerArt").style.opacity = "0";
+  $("#playerArt").style.pointerEvents = "none";
+  $("#youtubePlayer").style.display = "none";
+  $("#localPlayer").style.display = "none";
+  $("#spotifyPlayer").style.display = useSdk ? "none" : "block";
+  $("#spotifySdkPlayer").style.display = useSdk ? "grid" : "none";
+}
+
+function renderSpotifyAuth(detail = {}) {
+  state.spotifyConnected = Boolean(detail.connected);
+  if (detail.clientId) $("#spotifyClientId").value = detail.clientId;
+  $("#spotifySetup").hidden = state.spotifyConnected;
+  $("#spotifyReady").hidden = !state.spotifyConnected;
+  $("#syncCalibration").hidden = !state.spotifyReady;
+  $("#spotifyStatus").textContent = !detail.local ? "Local app required" : state.spotifyConnected ? (state.spotifyReady ? "Player ready" : "Connecting player…") : "Not connected";
+  if (!detail.local) {
+    $("#spotifySetup").hidden = true;
+    $("#spotifyHelp").textContent = "Spotify Premium control runs only from http://127.0.0.1:8080.";
+  }
+  updateSyncBadge();
 }
 
 function selectSong(key, loadMatchingMedia = false) {
@@ -565,11 +634,17 @@ function loadMedia() {
     createOrCueYouTube(parsed.id);
     if (!state.mediaMatchesTab) showToast(`Video loaded · still using the ${activeSong().title} practice tab`);
   } else {
-    $("#playerArt").style.opacity = "0"; $("#playerArt").style.pointerEvents = "none";
-    $("#youtubePlayer").style.display = "none"; $("#spotifyPlayer").style.display = "block";
-    $("#localPlayer").style.display = "none";
-    $("#spotifyPlayer").src = `https://open.spotify.com/embed/${parsed.kind || "track"}/${parsed.id}?utm_source=generator&theme=0`;
-    showToast("Spotify loaded · press play there, then start the tab clock");
+    if ((parsed.kind || "track") !== "track") return showToast("Use a Spotify track link for play-along");
+    state.spotifyTrackId = parsed.id;
+    state.mediaTime = 0;
+    state.time = 0;
+    loadTabOffset();
+    const localSpotify = ["127.0.0.1", "localhost"].includes(location.hostname);
+    showSpotifyPlayer(localSpotify);
+    if (!localSpotify) $("#spotifyPlayer").src = `https://open.spotify.com/embed/track/${parsed.id}?utm_source=generator&theme=0`;
+    $("#spotifySdkTitle").textContent = state.mediaMatchesTab ? activeSong().title : "Spotify track ready";
+    $("#spotifySdkArtist").textContent = state.spotifyReady ? "Press play to start with the Spotify clock" : "Connect Spotify Premium above";
+    showToast(state.spotifyReady ? "Spotify track ready · press play" : "Track ready · connect Spotify Premium above");
   }
 }
 
@@ -586,6 +661,14 @@ function setSource(source) {
     $("#localPlayer").style.display = "none";
     $("#analysisPanel").hidden = true;
   }
+  $("#spotifyConnectPanel").hidden = source !== "spotify";
+  $("#spotifySdkPlayer").style.display = source === "spotify" && ["127.0.0.1", "localhost"].includes(location.hostname) ? "grid" : "none";
+  const spotifySpeed = source === "spotify";
+  $$(".speed").forEach(button => {
+    button.disabled = spotifySpeed && button.dataset.speed !== "1";
+    if (spotifySpeed) button.classList.toggle("active", button.dataset.speed === "1");
+  });
+  if (spotifySpeed) state.speed = 1;
   updateSyncBadge();
 }
 
@@ -628,6 +711,18 @@ function bindEvents() {
   $("#rewindButton").addEventListener("click", () => seekTo(state.mediaTime - 10));
   $("#forwardButton").addEventListener("click", () => seekTo(state.mediaTime + 10));
   $("#scrubber").addEventListener("input", event => seekTo(+event.target.value));
+  $("#spotifyConnectButton").addEventListener("click", () => {
+    window.spotifyController.login($("#spotifyClientId").value).catch(error => showToast(error.message));
+  });
+  $("#spotifyLogoutButton").addEventListener("click", () => window.spotifyController.logout());
+  $("#setTabStartButton").addEventListener("click", () => {
+    setTabStart(state.mediaTime);
+    showToast(`Tab start saved at ${formatOffset(state.tabOffset)}`);
+  });
+  $("#clearTabStartButton").addEventListener("click", () => {
+    setTabStart(0);
+    showToast("Tab start reset");
+  });
   $$(".speed").forEach(button => button.addEventListener("click", () => {
     state.speed = +button.dataset.speed; $$(".speed").forEach(b => b.classList.toggle("active", b === button));
     if (state.youtube?.setPlaybackRate) state.youtube.setPlaybackRate(state.speed);
@@ -654,4 +749,34 @@ function bindEvents() {
 }
 
 window.onYouTubeIframeAPIReady = () => { if (state.pendingYouTubeId) createOrCueYouTube(state.pendingYouTubeId); };
+window.addEventListener("spotify:auth", event => renderSpotifyAuth(event.detail));
+window.addEventListener("spotify:player", event => {
+  state.spotifyReady = Boolean(event.detail.ready);
+  $("#syncCalibration").hidden = !state.spotifyReady;
+  $("#spotifyStatus").textContent = state.spotifyReady ? "Player ready" : "Player offline";
+  $("#spotifyDeviceLabel").textContent = state.spotifyReady ? "Fretstream Local · exact playback clock" : "Waiting for Spotify";
+  $("#spotifySdkArtist").textContent = state.spotifyReady ? "Load a track, then press play" : "Connecting to Spotify…";
+  updateSyncBadge();
+});
+window.addEventListener("spotify:state", event => {
+  const playback = event.detail;
+  state.spotifyDuration = playback.duration / 1000;
+  if (state.source === "spotify") {
+    state.mediaTime = playback.position / 1000;
+    state.time = mediaToScoreTime(state.mediaTime);
+    $("#duration").textContent = formatTime(state.spotifyDuration);
+    $("#scrubber").max = state.spotifyDuration;
+    if (playback.track) {
+      $("#spotifyTrackLabel").textContent = `${playback.track.name} · ${playback.track.artist}`;
+      $("#spotifySdkTitle").textContent = playback.track.name;
+      $("#spotifySdkArtist").textContent = playback.track.artist;
+    }
+    $("#spotifySdkPlayer").classList.toggle("paused", playback.paused);
+    if (state.playing === playback.paused) setPlaying(!playback.paused, true);
+    updateTimeline();
+  }
+});
+window.addEventListener("spotify:error", event => showToast(event.detail.message || "Spotify playback error"));
+
 buildTab(); buildFretboard(); bindEvents(); selectSong("perfect", false);
+window.spotifyController.init().then(renderSpotifyAuth).catch(error => showToast(error.message));

@@ -44,6 +44,29 @@
             <span>Media link</span>
             <p>Loads the player only. Matching tabs are selected when available.</p>
           </div>
+          <section class="spotify-connect" id="spotifyConnectPanel" hidden aria-label="Spotify Premium connection">
+            <div class="spotify-connect-head">
+              <span><i></i> Spotify Premium</span>
+              <strong id="spotifyStatus">Not connected</strong>
+            </div>
+            <div class="spotify-setup" id="spotifySetup">
+              <input id="spotifyClientId" aria-label="Spotify application client ID" placeholder="Spotify app client ID" spellcheck="false" />
+              <button id="spotifyConnectButton">Connect</button>
+            </div>
+            <p id="spotifyHelp">Run Fretstream locally, then connect your Spotify developer app. No client secret is used.</p>
+            <div class="spotify-ready" id="spotifyReady" hidden>
+              <div>
+                <b id="spotifyTrackLabel">Fretstream Local is ready</b>
+                <span id="spotifyDeviceLabel">Spotify clock connected</span>
+              </div>
+              <button id="spotifyLogoutButton">Disconnect</button>
+            </div>
+            <div class="sync-calibration" id="syncCalibration" hidden>
+              <button id="setTabStartButton">Tab starts here</button>
+              <button id="clearTabStartButton" title="Reset tab start">Reset</button>
+              <span>Start offset <b id="tabOffsetLabel">0:00.0</b></span>
+            </div>
+          </section>
           <label class="tab-source-control" for="songSelect">
             <span>Tab arrangement</span>
             <select id="songSelect">
@@ -81,6 +104,12 @@
             </div>
             <div id="youtubePlayer" class="embed-player"></div>
             <iframe id="spotifyPlayer" class="embed-player" title="Spotify player" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe>
+            <div id="spotifySdkPlayer" class="spotify-sdk-player" aria-label="Spotify Premium player">
+              <span>SPOTIFY PREMIUM</span>
+              <strong id="spotifySdkTitle">Connect to play this track</strong>
+              <em id="spotifySdkArtist">Playback stays in this browser</em>
+              <div class="spotify-equalizer" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+            </div>
             <div id="localPlayer" class="local-player" aria-label="Analyzed local audio">
               <div class="local-file-label"><span>CONTENT MAP</span><strong id="localFileName">Local audio</strong></div>
               <canvas id="waveformCanvas"></canvas>
@@ -185,6 +214,8 @@
     <div class="drawer-backdrop" id="drawerBackdrop"></div>
     <div class="toast" id="toast" role="status"></div>
 
+    <script src="spotify.js"></script>
+    <script src="https://sdk.scdn.co/spotify-player.js"></script>
     <script src="https://www.youtube.com/iframe_api"></script>
     <script src="app.js"></script>
   </body>
